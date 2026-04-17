@@ -1,0 +1,743 @@
+library(tidyr)
+library(dplyr)
+library(ggtree)
+library(ggtreeExtra)
+library(ggplot2)
+library(ggnewscale)
+data <- biopollute_raw[biopollute_raw$host == 'Campylobacterales',]
+data <- data %>%
+group_by(bio_type, Category) %>%  # 按bio_type和Category分类
+mutate(Norm_value = (Value - min(Value)) / (max(Value) - min(Value))) %>%  # 0-1标准化
+ungroup()  # 解除分组
+data <- data %>% arrange(bio_type)
+data <- data %>%
+  mutate(Category = ifelse(Category == 'Others', 
+                           paste('Others', bio_type, sep = '_'), 
+                           as.character(Category))) %>%
+  mutate(Category = factor(Category, levels = unique(Category))) 
+sorted_data <- data %>%
+group_by(group)
+sorted_data <- sorted_data[order(sorted_data$group),]
+result_df <- sorted_data %>%
+    group_by(Category, group) %>%
+    summarise(median_value = median(Norm_value), .groups = 'drop') %>% # 计算中位数
+    pivot_wider(names_from = group, values_from = median_value) %>% # 转换为宽表
+    mutate(
+        status = ifelse(high > low, "higher", "lower"), # 判断 high 和 low 的关系
+        group = ifelse(high > low, "high", "low"),      # 对应的 group
+        value = ifelse(high > low, high, low)           # 对应的中位数值
+    ) %>%
+    select(Category, status, group, value) # 选择所需的列
+unique_pairs <- unique(sorted_data[c("Category", "bio_type")])
+grouped_data <- split(unique_pairs$Category, unique_pairs$bio_type)
+sub_trees <- sapply(names(grouped_data), function(bio_type) {
+categories <- grouped_data[[bio_type]]
+# 使用paste连接Category节点，并添加父节点bio_type
+paste0("(", paste(categories, collapse = ","), ")", bio_type)
+})
+# 将所有子树组合成一个完整的Newick格式树
+newick_tree <- paste0("(", paste(sub_trees, collapse = ","), ");")
+out_list <- split(sorted_data$Category, sorted_data$bio_type)
+tree = read.tree(text=newick_tree)
+tree <- groupOTU(tree,out_list)
+ggtree(tree,layout = "fan",size=0.5,open.angle = 30,aes(color=group))+ 
+    geom_fruit(
+        data=sorted_data,
+        geom=geom_tile,  
+        #这里很重要，包含树tip标签的列在映射中应为 Y
+        mapping=aes(y=Category, x=Sample, fill=log2(Value)),  
+        stat="identity",pwidth=0.5
+        ) + 
+    scale_fill_gradientn(
+        colours=col_fun
+    )+  new_scale_fill()+
+  geom_fruit_list(
+    geom_fruit(
+      data=result_df,
+      geom=geom_col,  
+      mapping=aes(y=Category, x=value, fill=status),  
+      pwidth=0.6,
+      offset = 0.8
+    ),
+    scale_fill_manual(values=c("#8BC34A", "#A58AFF")),
+    geom_fruit(
+      data=result_df,
+      geom=geom_point,
+      mapping=aes(y=Category, x=value,shape=status),  
+      pwidth=0.6,
+      size=1.2,
+      offset = 0.8
+    )
+  )
+ggplot()+
+    geom_col(data = dfbar,
+             mapping = aes(x = x,y = y),
+             fill = "#dcdcdc",alpha = 0.6)+
+    geom_col(data = dfbar1,
+             mapping = aes(x = x,y = y),
+             fill = "#dcdcdc",alpha = 0.6)+
+    geom_jitter(data = all_sig_otu,
+                aes(x = cluster, y = coef),
+                size = 0.85,
+                width =0.4)+
+    geom_jitter(data = alltop3_sig_otu,
+                aes(x = cluster, y = coef,color=Order),
+                size = 1.5,
+                width =0.4)+geom_tile(data = dfcol,
+                                      aes(x=x,y=y),
+                                      height=4,
+                                      color = "black",
+                                      alpha = 0.6,fill=mycol,
+                                      show.legend = F)+theme(panel.border = element_rect(fill=NA),panel.grid.major = element_blank(), panel.grid.minor = element_blank(),panel.background = element_blank(),axis.line = element_line(colour = "black"),axis.text.x = element_blank(),axis.title.y =element_text(size = 35),legend.text = element_text(size = 35),
+                                                             axis.ticks.x = element_blank(),axis.title.x = element_blank(),strip.text = element_text(size = 20),legend.title = element_blank(),axis.text.y = element_text(size=35),legend.position = 'top')+
+    labs(
+        x = "Group",
+        y = "Log2FC")
+library(dplyr)
+
+# 转换new_family_abundance为长格式，方便合并样本分组信息
+long_abundance <- new_family_abundance %>%
+  as.data.frame() %>%
+  tibble::rownames_to_column(var = "Family") %>%
+  tidyr::pivot_longer(cols = -Family, names_to = "Sample", values_to = "Abundance")
+
+# 合并样本分组信息
+merged_data <- long_abundance %>%
+  left_join(sample_info, by = c("Sample" = "sample"))
+
+# 计算每个分组中每个科的丰度平均值
+average_abundance <- merged_data %>%
+  group_by(group, Family) %>%
+  summarise(mean_abundance = mean(Abundance, na.rm = TRUE)) %>%
+  ungroup()
+
+# 将结果转为宽格式（可选，按需求）
+tree_info <- unique(tree_info)
+
+# 构建递归函数生成嵌套的 Newick 格式
+build_tree <- function(data, level) {
+    # 当前层级的唯一分类
+    unique_groups <- unique(data[[level]])
+    
+    # 如果是最底层（family），直接返回
+    if (level == "genus") {
+        return(paste0(unique_groups, collapse = ","))
+    }
+    
+    # 获取下一层级
+    next_level <- switch(level,
+                         phylum = "class",
+                         class = "order",
+                         order = "family",
+						 family = "genus")
+    
+    # 对每个当前层级分类递归生成子树
+    branches <- sapply(unique_groups, function(group) {
+        # 筛选属于当前分类的数据
+        sub_data <- data[data[[level]] == group, ]
+        # 递归生成子树
+        sub_tree <- build_tree(sub_data, next_level)
+        # 拼接当前分类和子树
+        paste0("(", sub_tree, ")", group)
+    })
+    
+    # 合并所有分支
+    return(paste0(branches, collapse = ","))
+}
+
+# 从顶层（phylum）开始构建树
+newick_tree <- paste0("(", build_tree(tree_info, "phylum"), ");")
+
+panel.grid.minor = element_blank()
+) +
+theme_prism(border = TRUE, base_size = 20)
+xmin <- floor(min(cal_df$predy) * 10) / 10
+xmax <- ceiling(max(cal_df$predy) * 10) / 10
+ymin <- floor(min(cal_df$calibrated.corrected) * 10) / 10
+ymax <- ceiling(max(cal_df$calibrated.corrected) * 10) / 10
+ggplot(cal_df, aes(x = predy, y = calibrated.corrected)) +
+geom_line(color = "#0072B2", size = 1.2) +
+geom_abline(intercept = 0, slope = 1,
+linetype = "dashed", color = "gray40") +
+scale_x_continuous(
+limits = c(0.4, 0.65),
+breaks = seq(xmin, xmax, by = 0.1),
+labels = number_format(accuracy = 0.1)
+) +
+scale_y_continuous(
+limits = c(0.37, 0.6),
+breaks = seq(ymin, ymax, by = 0.1),
+labels = number_format(accuracy = 0.1)
+) +
+labs(
+title = "Calibration Curve",
+x = "Predicted Probability",
+y = "Observed Probability"
+) +
+theme_minimal(base_size = 14) +
+theme(
+plot.title = element_text(face = "bold", hjust = 0.5),
+panel.grid.minor = element_blank()
+) +
+theme_prism(border = TRUE, base_size = 20)
+library(ggplot2)
+library(pROC)
+ggplot(roc_data, aes(x = 1 - specificities, y = sensitivities,color=fold)) +geom_line()+
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray")  +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)+
+scale_color_discrete(name = "Fold (AUC)", labels = unique(roc_data$auc_label)) +  # 更新legend的标签
+theme(legend.position = c(0.75,0.7),legend.text = element_text(size=20,face='bold'))
+library(ggpubr)
+library(ggprism)
+ggplot(roc_data, aes(x = 1 - specificities, y = sensitivities,color=fold)) +geom_line()+
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray")  +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)+
+scale_color_discrete(name = "Fold (AUC)", labels = unique(roc_data$auc_label)) +  # 更新legend的标签
+theme(legend.position = c(0.75,0.7),legend.text = element_text(size=20,face='bold'))
+ggplot(roc_data_test, aes(x = 1 - roc_obj$specificities, y = roc_obj$sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.72"), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+ggplot(roc_data_test, aes(x = 1 - roc_obj$specificities, y = roc_obj$sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.72")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+View(roc_data_test)
+ggplot(roc_data_test, aes(x = 1 - roc_data_test$specificities, y = roc_data_test$sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.72")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+View(roc_data)
+tt <- roc_data[roc_data$fold == 'Fold08',]
+ggplot(tt, aes(x = 1 - specificities, y = sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.72")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+ggplot(tt, aes(x = 1 - specificities, y = sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.58")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+ggplot(tt[1:52,], aes(x = 1 - specificities, y = sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.58")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+tt[1:52,]
+tt2 <- tt[1:52,]
+ggplot(tt2, aes(x = 1 - specificities, y = sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.58")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+ggplot(tt[seq(1, nrow(tt), by = 3), ], aes(x = 1 - specificities, y = sensitivities)) +
+geom_line(color = "#0073C2FF", size = 1.5) +
+geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC = 0.58")), size = 8, color = "black") +
+coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+theme_pubr() +
+labs(x = "1 - Specificity", y = "Sensitivity",) +
+ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+ggplot(cal_df, aes(x = predy, y = calibrated.corrected)) +
+geom_line(color = "#0072B2", size = 1.2) +  # 校准曲线
+geom_abline(intercept = 0, slope = 1,
+linetype = "dashed", color = "gray40") +    # 理想线
+labs(
+title = "Calibration Curve",
+x = "Predicted Probability",
+y = "Observed Probability"
+) +
+theme_minimal(base_size = 14) +
+theme(
+plot.title = element_text(face = "bold", hjust = 0.5),
+panel.grid.minor = element_blank()
+)+theme_prism(border = T,base_size = 20)
+plot(cal, xlab="Predicted Probability", ylab="Observed Probability")
+cal_data <- data.frame(obs = y_true, pred = y_pred)
+ggplot(cal_df, aes(x = mean_pred, y = true_rate)) +
+geom_line() +
+geom_point() +
+geom_abline(intercept = 0, slope = 1, linetype = "dashed", color = "red") +
+labs(x = "Predicted Probability", y = "Observed Proportion",
+title = "Calibration Curve (Random Forest)")
+cal_data <- data.frame(obs = y_true, pred = y_pred)
+View(cal_data)
+View(cal_df)
+y_pred <- predict(modellist["70"], t_test, type = "prob")[,2]
+t_test
+y_pred <- predict(modellist["70"], t_test, type = "prob")[,2]
+y_pred <- predict(modellist[["90"]][["finalModel"]], t_test, type = "prob")[,2]
+modellist[["90"]][["finalModel"]]
+t_test
+View(valid_df2)
+t_test <- valid_df2
+y_pred <- predict(modellist[["90"]][["finalModel"]], t_test, type = "prob")[,2]
+logit_model <- lrm(y_true ~ y_pred, x=TRUE, y=TRUE)
+library(glm)
+library(survival)
+logit_model <- lrm(y_true ~ y_pred, x=TRUE, y=TRUE)
+library(rms)
+logit_model <- lrm(y_true ~ y_pred, x=TRUE, y=TRUE)
+y_true
+y_test
+y_true <- as.factor(valid_info$group)
+y_true <- as.factor(valid_info2$group)
+View(valid_df2)
+View(valid_df)
+View(final_model)
+View(modellist)
+View(t_test)
+View(valid_df)
+View(valid_df2)
+y_true <- as.factor(valid_df2$group)
+logit_model <- lrm(y_true ~ y_pred, x=TRUE, y=TRUE)
+cal <- calibrate(logit_model, method="boot", B=200)
+cal_df <- data.frame(
+Predicted = cal[, "predy"],
+Calibrated = cal[,"calibrated.corrected"]
+)
+ggplot(cal_df, aes(x = Predicted, y = Calibrated)) +
+geom_line(color = "#0072B2", size = 1.2) +  # 校准曲线
+geom_abline(intercept = 0, slope = 1,
+linetype = "dashed", color = "gray40") +    # 理想线
+labs(
+title = "Calibration Curve",
+x = "Predicted Probability",
+y = "Observed Probability"
+) +
+theme_minimal(base_size = 14) +
+theme(
+plot.title = element_text(face = "bold", hjust = 0.5),
+panel.grid.minor = element_blank()
+)+theme_prism(border = T,base_size = 20)
+gc()
+View(rf_model)
+View(t_test)
+library(dcurves)
+BiocManager::install("dcurves")
+library(dcurves)
+rf_probs <- predict(rf_model, t_test, type = "prob")[, "CRC"]
+dca_data <- data.frame(
+prob_rf = rf_probs,
+outcome = ifelse(t_test$group == "CRC", 1, 0)
+)
+dca_results <- dca(outcome ~ prob_rf,
+data = dca_data,
+thresholds = seq(0, 1, by = 0.01))
+View(dca_data)
+plot_data <- as.data.frame(dca_results) %>%
+filter(variable != "all" | (variable == "all" & net_benefit > -0.05)) # 过滤掉 Net Benefit 过低的部分，保持图表美观
+plot(dca_results, smooth = TRUE) +
+ggplot2::labs(title = "Random Forest Decision Curve Analysis")
+plot(dca_results, smooth = TRUE)
+View(dca_results)
+as.data.frame(dca_results)
+plot_data <- dca_results$dca
+head(plot_data)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label, linetype = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_classic() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold"),
+panel.grid.major = element_line(color = "grey90", linetype = "dashed")
+) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit",
+title = "Decision Curve Analysis: Random Forest Model"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label, linetype = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_classic() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold"),
+panel.grid.major = element_line(color = "grey90")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label, linetype = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold"),
+panel.grid.major = element_line(color = "grey90")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label, linetype = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+View(plot_data)
+table(plot_data$label)
+write.csv(plot_data,'raw_model_decision_curve.csv',row.names = F)
+plot_data <- read.csv('raw_model_decision_curve.csv')
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+class(plot_data$net_benefit)
+plot_data$net_benefit <- as.numeric(plot_data$net_benefit)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+plot_data <- read.csv('raw_model_decision_curve.csv')
+plot_data$net_benefit <- as.numeric(plot_data$net_benefit)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.8, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.7, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+write.csv(plot_data,'raw_model_decision_curve.raw.csv',row.names = F)
+plot_data <- read.csv('raw_model_decision_curve.csv')
+plot_data$net_benefit <- as.numeric(plot_data$net_benefit)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.7, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+plot_data <- read.csv('raw_model_decision_curve.csv')
+plot_data$net_benefit <- as.numeric(plot_data$net_benefit)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.7, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.7, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+plot_data <- read.csv('raw_model_decision_curve.csv')
+plot_data$net_benefit <- as.numeric(plot_data$net_benefit)
+ggplot(plot_data, aes(x = threshold, y = net_benefit, color = label)) +
+# 添加平滑曲线，看起来更专业
+geom_line(size = 1) +
+# 经典医学期刊配色（Nature Publishing Group）
+ggsci::scale_color_npg() +
+# 也可以手动配色：scale_color_manual(values = c("#E64B35FF", "#4DBBD5FF", "#000000FF"))
+# 设定 y 轴范围，避免 None 线（y=0）以下过大的空白
+coord_cartesian(ylim = c(-0.01, max(plot_data$net_benefit, na.rm = TRUE) * 1.2)) +
+# 图表修饰
+theme_bw() + # 使用经典白底主题
+theme(
+legend.position = c(0.7, 0.8),
+legend.title = element_blank(),
+axis.title = element_text(face = "bold")
+,text = element_text(size=20,face='bold')) +
+labs(
+x = "Threshold Probability",
+y = "Net Benefit"
+)
+conf_matrix <- confusionMatrix(rf_model, t_test$group)
+library(caret)
+conf_matrix <- confusionMatrix(rf_model, t_test$group)
+View(rf_model)
+t_test$group)
+t_test$group
+confusion_matrix
+confusion_matrix <- confusionMatrix(test_predictions, y_test)
+y_test
+test_predictions
+predicted
+y_test
+rf_probs
+y_pred
+pred_prob
+y_pred
+confusion_matrix <- confusionMatrix(y_pred, y_test)
+y_test
+View(predictions)
+View(test_predictions)
+View(aged_test_prediction)
+View(sample_info)
+tt <- as.factor(sample_info[sample_info$样品名称 %in% rownames(aged_test_prediction),]$group)
+tt
+confusion_matrix <- confusionMatrix(aged_test_prediction, tt)
+tt
+y_test
+confusion_matrix <- confusionMatrix(aged_test_prediction, tt)
+y_test
+library(dplyr) #数据处理使用
+library(data.table) #数据读取使用
+library(randomForest) #RF模型使用
+library(caret) # 调参和计算模型评价参数使用
+library(pROC) #绘图使用
+library(ggplot2) #绘图使用
+library(ggpubr) #绘图使用
+library(ggprism) #绘图使用
+library(caTools) #训练集和测试集划分
+
+
+group_info <- tmp_sample_info[colnames(renamed_key_expr), "group"]
+train_data <- data.frame(group = group_info, t(renamed_key_expr[merged_importance_feature_sorted$feature[1:31],]))
+train_data_raw <- train_data
+set.seed(123)  # 设置随机种子，保证结果可复现
+split <- sample.split(train_data_raw$group, SplitRatio = 0.8)  
+train_data <- subset(train_data_raw, split == TRUE)  # 训练集
+test_data <- subset(train_data_raw, split == FALSE)
+X_train <- train_data[,2:32]
+y_train <- as.factor(train_data$group)
+ctrl <- trainControl(method = "cv", number = 10) # 选择10折交叉验证。
+# 定义参数网格
+grid <- expand.grid(mtry = c(2: 6))  # 每棵树中用于分裂的特征数量，这里只是随便给的测试，主要为了介绍如何调参，并非最优选择。
+# 使用caret包进行调参
+rf_model <- train(x = X_train, y = y_train,
+method = "rf",
+trControl = ctrl,
+tuneGrid = grid)
+# 输出最佳模型和参数
+print(rf_model)
+grid <- expand.grid(mtry = c(4))
+modellist <- list()
+# 调整的参数是决策树的数量
+for (ntree in c(50, 70, 90)) {
+set.seed(123)
+fit <- train(x = X_train, y = y_train, method="rf",
+metric="Accuracy", tuneGrid=grid,
+trControl=ctrl, ntree=ntree)
+key <- toString(ntree)
+modellist[[key]] <- fit
+print(ntree)
+}
+# compare results
+results <- resamples(modellist)
+# 输出最佳模型和参数
+summary(results) # 根据输出的结果选择ntree
+final_model <- randomForest(x = X_train, y = y_train,mtry = 6,ntree = 90)
+X_test <- test_data[, 2:32]
+y_test <- as.factor(test_data$group)
+test_predictions <- predict(final_model, newdata = test_data)
+confusion_matrix <- confusionMatrix(test_predictions, y_test)
+accuracy <- confusion_matrix$overall["Accuracy"]
+precision <- confusion_matrix$byClass["Pos Pred Value"]
+recall <- confusion_matrix$byClass["Sensitivity"]
+f1_score <- confusion_matrix$byClass["F1"]
+# 输出模型指标
+print(confusion_matrix)
+print(paste("Accuracy:", accuracy))
+print(paste("Precision:", precision))
+print(paste("Recall:", recall)) # sensitivity
+print(paste("F1 Score:", f1_score))
+library(pROC)
+	test_predictions <- predict(final_model, newdata = test_data,type = "prob")
+	# 计算ROC曲线的参数
+	roc_obj <- roc(response = y_test, predictor = test_predictions[, 2])
+	roc_auc <- auc(roc_obj)
+	print(roc_auc)
+	# 将ROC对象转换为数据框
+	roc_data <- data.frame(1 - roc_obj$specificities, roc_obj$sensitivities)
+	# 绘制ROC曲线
+	ggplot(roc_data, aes(x = 1 - roc_obj$specificities, y = roc_obj$sensitivities)) +
+	geom_line(color = "#0073C2FF", size = 1.5) +
+	geom_segment(aes(x = 0, y = 0, xend = 1, yend = 1), linetype = "dashed", color = "gray") +
+	geom_text(aes(x = 0.8, y = 0.2, label = paste("AUC =", round(roc_auc, 2))), size = 8, color = "black") +
+	coord_cartesian(xlim = c(0, 1), ylim = c(0, 1)) +
+	theme_pubr() +
+	labs(x = "1 - Specificity", y = "Sensitivity",) +
+	ggtitle("ROC Curve") +theme_prism(border = T,base_size = 20)
+geom_line(data = processed_ROC, aes(x = FPR, y = TPR, color = type), size = 1) + # 新曲线
+geom_text(data = auc_labels, aes(x = 0.8, y = 0.1, label = label, color = type), inherit.aes = FALSE, size = 5) +
+theme(legend.title = element_blank())
